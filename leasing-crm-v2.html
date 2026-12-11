@@ -972,7 +972,7 @@ const KEY=TEST_MODE?'tower-crm-units-2026-06-test':'tower-crm-units-2026-06';
 /* ---------- cloud sync + auth (общая база, один общий логин, JWT) ---------- */
 const API='https://tcm-events.tail226d37.ts.net:10000';
 const TKEY='bc_token';
-const APP_VERSION='10.12.2026';   // показывается внизу бокового меню; менять при каждой выкладке
+const APP_VERSION='11.12.2026';   // показывается внизу бокового меню; менять при каждой выкладке
 const getTok=()=>localStorage.getItem(TKEY)||'';
 const setTok=t=>{ if(t)localStorage.setItem(TKEY,t); else localStorage.removeItem(TKEY); };
 let CLOUD_OK=false, pushTimer=null;
@@ -3458,8 +3458,6 @@ function numRanges(ns){
 
 /* ---------- лист этажа «Leasing Status Layout» (холст) ---------- */
 const DOC_COL={name:'#d613b0',area:'#111111',kind:'#e8731a',num:'#1f3fb5'};
-/* цвета зон претендентов: первый — обычный цвет названия, остальные различимы на заливках статусов */
-const DOC_ZONE_COL=['#d613b0','#d40000','#0b7a53','#6a1fd0','#a85400','#00758f','#111111','#e0457b'];
 const docTenantName=d=>(d.tenant||'').trim().toUpperCase();
 /* претенденты помещения: подписанный — один; иначе все, по дате сделки. names: 'all' | 'signed' | 'none' */
 function docUnitNameList(fl,num,names){
@@ -3470,74 +3468,28 @@ function docUnitNameList(fl,num,names){
   if(names==='signed') return [];
   return [...new Set(ds.map(docTenantName).filter(Boolean))];
 }
-/* Зоны претендентов этажа. Если помещение рассматривают несколько арендаторов, у каждого из них выделяется зона:
-   цветной контур вокруг всех его помещений на этаже и название того же цвета. Зоны с общими помещениями идут
-   по разным «дорожкам» (контуры вложены), чтобы линии не сливались. → {ИМЯ:{color,lane,ids:Set(id офисов плана)}} */
-function docFloorZones(fd,names){
+/* Цвета названий претендентов этажа. Если помещение рассматривают несколько арендаторов, название каждого из них
+   пишется своим цветом на всех его помещениях этажа — чтобы строки разных компаний не сливались.
+   Сами площади не выделяются (решение 11.12.2026: контуры зон убраны). → {ИМЯ:цвет} */
+const DOC_NAME_COL=['#d613b0','#d40000','#0b7a53','#6a1fd0','#a85400','#00758f','#111111','#e0457b'];
+function docNameColors(fd,names){
   if(names!=='all') return {};
-  const fl=+fd.floor, per={}, order=[];
+  const fl=+fd.floor, shared=new Set(), order=[];
   fd.offices.forEach(o=>{ const num=planIdToUnit(fd.floor,o.id);
     if(isOcc(unitStatus(fl,num))) return;
     const ns=docUnitNameList(fl,num,names);
-    ns.forEach(n=>{ if(!per[n]){ per[n]={ids:new Set(),shared:false}; order.push(n); } per[n].ids.add(o.id); if(ns.length>1) per[n].shared=true; }); });
-  const zones={}; let ci=0;
-  order.forEach(n=>{ const z=per[n]; if(!z.shared) return;
-    const used=new Set(Object.values(zones).filter(q=>[...q.ids].some(id=>z.ids.has(id))).map(q=>q.lane));
-    let lane=0; while(used.has(lane)) lane++;
-    zones[n]={color:DOC_ZONE_COL[ci++%DOC_ZONE_COL.length],lane,ids:z.ids}; });
-  return zones;
-}
-function ptSegDist(p,a,b){ const dx=b[0]-a[0], dy=b[1]-a[1], l2=dx*dx+dy*dy;
-  let t=l2?((p[0]-a[0])*dx+(p[1]-a[1])*dy)/l2:0; t=Math.max(0,Math.min(1,t));
-  return Math.hypot(p[0]-(a[0]+t*dx),p[1]-(a[1]+t*dy)); }
-function ptRingDist(p,r){ let d=1e9; for(let i=0,j=r.length-1;i<r.length;j=i++){ const x=ptSegDist(p,r[j],r[i]); if(x<d) d=x; } return d; }
-/* внешний контур группы помещений: стороны, к которым вплотную примыкает другое помещение группы, пропускаются */
-function zoneOutline(us,ppm){
-  const rings=[]; us.forEach(o=>{ rings.push({r:o.poly,edge:true}); (o.holes||[]).forEach(r=>rings.push({r,edge:false})); });   // террасы в контур зоны не входят
-  const thr=0.3*ppm, step=0.25*ppm, path=new Path2D();
-  rings.forEach(R=>{ const ring=R.r, others=rings.filter(x=>x!==R&&x.edge);
-    const bb=others.map(x=>{ let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9; x.r.forEach(p=>{ if(p[0]<x0)x0=p[0]; if(p[0]>x1)x1=p[0]; if(p[1]<y0)y0=p[1]; if(p[1]>y1)y1=p[1]; }); return [x0-thr,y0-thr,x1+thr,y1+thr]; });
-    let open=false;
-    for(let i=0;i<ring.length;i++){ const a=ring[i], b=ring[(i+1)%ring.length], n=Math.max(1,Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/step));
-      for(let k=0;k<n;k++){
-        const p=[a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n], q=[a[0]+(b[0]-a[0])*(k+1)/n,a[1]+(b[1]-a[1])*(k+1)/n], m=[(p[0]+q[0])/2,(p[1]+q[1])/2];
-        let shared=false;
-        for(let j=0;j<others.length&&!shared;j++){ const B=bb[j]; if(m[0]<B[0]||m[0]>B[2]||m[1]<B[1]||m[1]>B[3]) continue; if(ptRingDist(m,others[j].r)<thr) shared=true; }
-        if(shared){ open=false; continue; }
-        if(!open){ path.moveTo(p[0],p[1]); open=true; }
-        path.lineTo(q[0],q[1]);
-      } }
-  });
-  return path;
-}
-const docZoneGeom=sw=>({W:sw*1.5,G:sw*1.2,P:sw*2.9});   // толщина линии, отступ от границы помещения, шаг дорожек
-/* контуры зон: полоса внутри зоны на расстоянии «дорожки» от её внешней границы */
-function drawDocZones(cx,fd,zones,sw){
-  const zs=Object.values(zones); if(!zs.length) return;
-  const cv=cx.canvas, layer=document.createElement('canvas'); layer.width=cv.width; layer.height=cv.height;
-  const lx=layer.getContext('2d'), m=cx.getTransform(), ppm=fd.ppm||40;
-  const {W,G,P}=docZoneGeom(sw);
-  zs.forEach(z=>{
-    const us=fd.offices.filter(o=>z.ids.has(o.id)), out=zoneOutline(us,ppm), inner=G+z.lane*P;
-    lx.setTransform(1,0,0,1,0,0); lx.clearRect(0,0,layer.width,layer.height); lx.setTransform(m);
-    lx.save();
-    lx.beginPath(); us.forEach(o=>shapeRings(o).forEach(r=>{ r.forEach((p,i)=>i?lx.lineTo(p[0],p[1]):lx.moveTo(p[0],p[1])); lx.closePath(); })); lx.clip('evenodd');
-    lx.lineJoin='round'; lx.lineCap='butt';
-    lx.globalCompositeOperation='source-over'; lx.strokeStyle=z.color; lx.lineWidth=2*(inner+W); lx.stroke(out);
-    lx.globalCompositeOperation='destination-out'; lx.lineWidth=2*inner; lx.stroke(out);
-    lx.restore();
-    cx.save(); cx.setTransform(1,0,0,1,0,0); cx.drawImage(layer,0,0); cx.restore();
-  });
+    ns.forEach(n=>{ if(!order.includes(n)) order.push(n); if(ns.length>1) shared.add(n); }); });
+  const cols={}; let ci=0;
+  order.forEach(n=>{ if(shared.has(n)) cols[n]=DOC_NAME_COL[ci++%DOC_NAME_COL.length]; });
+  return cols;
 }
 /* подпись помещения как в образце: арендатор(ы) / площадь / назначение / номер.
    Несколько претендентов — каждый своей строкой, все названия; длинное название может переноситься на две строки. */
-function docOfficeLabel(fd,o,opt,zones){
+function docOfficeLabel(fd,o,opt,cols){
   const fl=+fd.floor, num=planIdToUnit(fd.floor,o.id), ppm=fd.ppm||40, cap=1.5*ppm;
   const names=docUnitNameList(fl,num,opt.names||'all');
-  const colOf=n=>(zones&&zones[n])?zones[n].color:DOC_COL.name;
+  const colOf=n=>(cols&&cols[n])||DOC_COL.name;
   const ar=lblLine(o.area.toFixed(2)+' m²',1,400,DOC_COL.area), kd=lblLine(unitKind(num).toUpperCase(),0.72,400,DOC_COL.kind), no=lblLine(o.id,0.92,400,DOC_COL.num);
-  let pad=0;
-  if(zones){ const ln=Object.values(zones).filter(z=>z.ids.has(o.id)).map(z=>z.lane); if(ln.length){ const g=docZoneGeom(ppm*0.09); pad=g.G+Math.max(...ln)*g.P+g.W+ppm*0.05; } }
   const variants=[];
   if(names.length){
     const mid=t=>{ let best=null;
@@ -3553,7 +3505,7 @@ function docOfficeLabel(fd,o,opt,zones){
   }else{
     variants.push([[ar,kd,no],1]); variants.push([[ar,no],0.5]); variants.push([[no],0.25]);
   }
-  return fitLabel('doc|'+fd.floor+'|'+o.id+'|'+names.map(n=>n+colOf(n)).join('/')+'|'+o.area+'|'+kd.t+'|'+Math.round(pad),shapeRings(o),variants,cap,0,pad);
+  return fitLabel('doc|'+fd.floor+'|'+o.id+'|'+names.map(n=>n+colOf(n)).join('/')+'|'+o.area+'|'+kd.t,shapeRings(o),variants,cap);
 }
 function docAuxLabel(fd,a,i){
   if(a.kind==='corridor') return null;
@@ -3578,14 +3530,13 @@ function drawDocFloor(cx,fd,img,ox,oy,s,opt){
     fd.offices.forEach(o=>{ if(opt.highlight.has(o.id)){ trace(o); cx.stroke(); } });
     cx.restore();
   }
-  const zones=docFloorZones(fd,opt.names||'all');
-  drawDocZones(cx,fd,zones,sw);
   cx.textAlign='center'; cx.textBaseline='alphabetic';
   const text=lb=>{ if(!lb) return; cx.save(); cx.translate(lb.x,lb.y);
     lb.lines.forEach(l=>{ cx.font=l.w+' '+l.size+'px '+LBL_FONT; cx.fillStyle=l.c; cx.fillText(l.t,0,l.by); }); cx.restore(); };
   (fd.aux||[]).forEach((a,i)=>text(docAuxLabel(fd,a,i)));
   fd.offices.forEach(o=>(o.terr||[]).forEach((t,i)=>text(docAuxLabel(fd,{kind:'tech',id:t.id,area:t.area,poly:t.poly},o.id+'t'+i))));
-  fd.offices.forEach(o=>text(docOfficeLabel(fd,o,opt,zones)));
+  const cols=docNameColors(fd,opt.names||'all');
+  fd.offices.forEach(o=>text(docOfficeLabel(fd,o,opt,cols)));
   cx.restore();
 }
 /* лист формата образца: рамка, план, таблица-легенда, полоса этажей L1…L28, «LEASING STATUS LAYOUT», дата, логотип */
