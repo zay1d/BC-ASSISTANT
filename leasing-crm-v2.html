@@ -474,6 +474,10 @@
   .col-body{padding:0 10px 12px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;flex:1}
   .deal{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:12px;box-shadow:0 1px 2px rgba(14,27,42,.05);cursor:pointer}
   .ro{background:var(--paper-2)!important;color:var(--ink-soft)!important;cursor:default}
+  .uchip.alt{border:1px dashed var(--steel-500);background:rgba(31,56,100,.07)}
+  .uchip.var-add,.uchip.var-act{border-style:dashed;font-weight:500}
+  .varbar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+  .varsum{font-size:12px;color:var(--steel-700);margin-top:8px;line-height:1.5}
   .uchip.busy{opacity:.45;cursor:not-allowed;text-decoration:line-through}
   .dq-note{margin-bottom:12px;padding:10px 14px;border-radius:10px;background:#fff4e5;border:1px solid #f1c27d;color:#7a4a05;font-size:13px;cursor:pointer}
   .deal:active{cursor:grabbing}
@@ -951,6 +955,28 @@ function dealFloors(d){
   if(fs.length) return fs.sort((a,b)=>a-b);
   return d.floor>=1?[d.floor]:[];
 }
+/* ---------- ВАРИАНТЫ сделки ----------
+   Арендатор может выбирать между несколькими альтернативами (весь 13-й этаж ИЛИ часть 14-го). d.units — помещения всех
+   вариантов (по ним строятся статусы на планах), d.vars — [[помещения V1],[помещения V2],…], поле есть только при 2+ вариантах.
+   V1 — основной: по нему считаются площадь, ставка, доход и прогноз. При подписании остаётся один вариант. */
+function dealVariants(d){
+  const us=(d&&d.units)||[], vr=d&&d.vars;
+  if(!Array.isArray(vr)||vr.length<2) return [us.slice()];
+  const has=new Set(us), out=vr.map(v=>[...new Set((Array.isArray(v)?v:[]).map(String))].filter(u=>has.has(u))).filter(v=>v.length);
+  if(!out.length) return [us.slice()];
+  const used=new Set(out.flat()); us.forEach(u=>{ if(!used.has(u)) out[0].push(u); });   // помещение вне вариантов (правка из старой версии) — в основной
+  return out;
+}
+const dealMainUnits=d=>dealVariants(d)[0];
+/* метка помещения в сделке: '' (вариант один), 'V1', 'V1/V2' (помещение входит в оба варианта) */
+function dealVarTag(d,num,vs){ vs=vs||dealVariants(d); if(vs.length<2) return '';
+  const ix=[]; vs.forEach((v,i)=>{ if(v.includes(num)) ix.push('V'+(i+1)); }); return ix.join('/'); }
+/* 13.1–13.9, 14.5 */
+function unitsShort(us,f){ f=f||(x=>x); const by={}; (us||[]).forEach(u=>{ const n=unitFloorOf(u); (by[n]=by[n]||[]).push(u); });
+  return Object.keys(by).map(Number).sort((a,b)=>a-b).map(n=>unitRanges(by[n].map(f))).join(', '); }
+/* помещения сделки текстом: один вариант — списком, несколько — «V1: … · V2: …» */
+function dealUnitsText(d,f){ const vs=dealVariants(d); f=f||(x=>x);
+  return vs.length<2?((d&&d.units)||[]).map(f).join(', '):vs.map((v,i)=>'V'+(i+1)+': '+unitsShort(v,f)).join(' · '); }
 function dealFloorsLabel(d){const fs=dealFloors(d);return fs.length?fs.join(', '):'';}
 function floorAreaSum(f){return (f.units||[]).reduce((s,u)=>s+(+u.area||0),0);}
 function floorRateRange(f){const rs=(f.units||[]).map(u=>+u.rate).filter(x=>x>0);if(!rs.length)return '';const mn=Math.min(...rs),mx=Math.max(...rs);return mn===mx?('$'+mn):('$'+mn+'–$'+mx);}
@@ -959,6 +985,7 @@ function floorRateRange(f){const rs=(f.units||[]).map(u=>+u.rate).filter(x=>x>0)
 const isHP=d=>!!d&&/hyper\s*partners/i.test(d.tenant||'');
 const isOcc=st=>st==='booked'||st==='nr';   // помещение занято: по договору аренды или без дохода
 function dealRate(d){if(isHP(d)) return 0; const a=d.agreedRate; return (a!=null && a!=='' && !isNaN(a) && +a>0) ? +a : (+d.rate||0);} // согласованная ставка приоритетнее базовой
+function dealRateFor(d,us){if(isHP(d)) return 0; const a=d.agreedRate; return (a!=null && a!=='' && !isNaN(a) && +a>0) ? +a : unitsTotals(us).rate;} // то же для помещений выбранного варианта
 const money=n=>new Intl.NumberFormat('ru-RU').format(Math.round(n));
 const initials=s=>s.split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase();
 
@@ -972,7 +999,7 @@ const KEY=TEST_MODE?'tower-crm-units-2026-06-test':'tower-crm-units-2026-06';
 /* ---------- cloud sync + auth (общая база, один общий логин, JWT) ---------- */
 const API='https://tcm-events.tail226d37.ts.net:10000';
 const TKEY='bc_token';
-const APP_VERSION='11.12.2026';   // показывается внизу бокового меню; менять при каждой выкладке
+const APP_VERSION='12.12.2026';   // показывается внизу бокового меню; менять при каждой выкладке
 const getTok=()=>localStorage.getItem(TKEY)||'';
 const setTok=t=>{ if(t)localStorage.setItem(TKEY,t); else localStorage.removeItem(TKEY); };
 let CLOUD_OK=false, pushTimer=null;
@@ -996,7 +1023,7 @@ async function apiFetch(path,opts){
    Несохранённые из-за отсутствия связи правки лежат в браузере и уходят при восстановлении связи. */
 const SYNC_EVERY=20000;
 const DKEY=KEY+'-dirty';
-const DEAL_FIELDS=['tenant','industry','email','phone','basis','units','agreedRate','term','stage','temp','note','offer','expSign'];
+const DEAL_FIELDS=['tenant','industry','email','phone','basis','units','vars','agreedRate','term','stage','temp','note','offer','expSign'];
 let SRV_AT=null, syncBusy=false, syncAgain=false, localRev=0, syncedRev=0, syncInfo={state:'idle',at:0};
 function cloudWanted(){ return TEST_MODE ? !!window.__mockApi : !!getTok(); }
 function canon(v){                                     // строка с отсортированными ключами — для сравнения баз
@@ -1083,6 +1110,12 @@ function dbCore(S){
   o.deals=(S.deals||[]).map(d=>{ const x=Object.assign({},d); delete x.area; delete x.rate; return x; });
   return dbNorm(o);
 }
+/* база без расчётных полей сделок (площадь и базовая ставка считаются из помещений основного варианта) */
+function dbCalc(S){
+  const o=Object.assign({},S);
+  o.deals=(S.deals||[]).map(d=>{ const x=Object.assign({},d); delete x.area; delete x.rate; return x; });
+  return dbNorm(o);
+}
 function setSync(state){ syncInfo={state,at:state==='ok'?Date.now():syncInfo.at}; renderSyncInfo(); }
 function renderSyncInfo(){
   if(TEST_MODE && !window.__mockApi) return;            // в тестовом режиме — своя плашка
@@ -1114,7 +1147,9 @@ async function syncNow(){
         // сервер записан вкладкой прежней версии (площади без террас): своих правок нет и отличие только в пересчёте площадей —
         // базу обратно не отправляем, иначе две версии перезаписывали бы её при каждом обмене; уйдёт с первой правкой
         const migOnly=(R.planAreasV||0)<(DB.planAreasV||0) && localRev===syncedRev && dbCore(DB)===dbCore(R);
-        if(!migOnly) push=true;
+        // то же, если отличие только в расчётной площади/ставке сделок (вкладка прежней версии считает их по всем вариантам, а не по V1)
+        const calcOnly=localRev===syncedRev && dbCalc(DB)===dbCalc(R);
+        if(!migOnly && !calcOnly) push=true;
       }
       SRV_AT=j.updated_at;
     }
@@ -1348,7 +1383,7 @@ function normalizeDB(){
       if(add.length) d.note=(((d.note||'').trim())?((d.note||'').trim()+'\n'):'')+add.join('. ')+'.';
       d.normV=1;
     }
-    const t=unitsTotals(d.units);
+    const t=unitsTotals(dealMainUnits(d));   // при нескольких вариантах — по основному (V1)
     d.area=t.area; d.rate=t.rate;
     d.floors=[...new Set(d.units.map(unitFloorOf).filter(n=>n>=1))].sort((a,b)=>a-b);
     d.floor=d.floors[0]||0;
@@ -1624,7 +1659,7 @@ function showDealList(title,sub,rows){   // rows: [{id, name, extra}]
 function attnOpen(kind){
   if(!ATT) attentionData();
   const sn=d=>(STAGES.find(s=>s.id===d.stage)||{}).name||d.stage;
-  if(kind==='noTask') showDealList('Сделки в работе без следующей задачи','Откройте сделку и запланируйте следующий шаг',ATT.noTask.map(d=>({id:d.id,name:d.tenant,extra:sn(d)+(d.units.length?' · '+esc(d.units.join(', ')):'')})));
+  if(kind==='noTask') showDealList('Сделки в работе без следующей задачи','Откройте сделку и запланируйте следующий шаг',ATT.noTask.map(d=>({id:d.id,name:d.tenant,extra:sn(d)+(d.units.length?' · '+esc(dealUnitsText(d)):'')})));
   else if(kind==='stale') showDealList('Сделки без движения более '+STALE_DAYS+' дней','Не было ни правок, ни выполненных задач',ATT.stale.sort((a,b)=>a.ts-b.ts).map(x=>({id:x.d.id,name:x.d.tenant,extra:sn(x.d)+' · последняя активность '+dmy(x.ts)})));
   else if(kind==='contested') showDealList('Помещения с несколькими претендентами','Одно помещение — несколько сделок в работе',ATT.contested.flatMap(c=>c.deals.map((d,i)=>({id:d.id,name:c.num+' · '+d.tenant,extra:sn(d)+(i===0?' · первый':'')+' · '+money(c.area)+' м²'}))));
 }
@@ -1640,10 +1675,10 @@ function quarterEnds(n){
 function forecastData(){
   const o=occBreakdown(), hs=quarterEnds(3);
   const work=DB.deals.filter(d=>(d.stage==='nego'||d.stage==='loi')&&(d.units||[]).length);
-  const curYm=ymd().slice(0,7);
+  const curYm=ymd().slice(0,7), mainOf=new Map(work.map(d=>[d.id,new Set(dealMainUnits(d))]));   // в прогноз идёт основной вариант сделки
   (DB.floors||[]).filter(f=>f.active).forEach(f=>(f.units||[]).forEach(u=>{
     if(isOcc(unitStatus(f.n,u.number))) return;
-    const cl=work.filter(d=>d.expSign&&d.units.includes(u.number)); if(!cl.length) return;
+    const cl=work.filter(d=>d.expSign&&mainOf.get(d.id).has(u.number)); if(!cl.length) return;
     hs.forEach(h=>{ const ok=cl.filter(d=>d.expSign<=h.ym); if(!ok.length) return;
       h.max+=(+u.area||0); h.exp+=(+u.area||0)*Math.max(...ok.map(d=>FC_PROB[d.stage]||0)); }); }));
   const share=a=>o.total?(o.booked.a+o.nr.a+a)/o.total*100:0;
@@ -1653,7 +1688,7 @@ function forecastData(){
 const ymLabel=s=>s?s.slice(5,7)+'.'+s.slice(0,4):'';
 function fcOpen(kind){
   const f=forecastData(), sn=d=>(STAGES.find(s=>s.id===d.stage)||{}).name||d.stage;
-  const rows=l=>l.map(d=>({id:d.id,name:d.tenant,extra:sn(d)+' · '+esc(d.units.join(', '))+' · '+money(d.area)+' м²'+(d.expSign?' · ожидалось '+ymLabel(d.expSign):'')}));
+  const rows=l=>l.map(d=>({id:d.id,name:d.tenant,extra:sn(d)+' · '+esc(dealUnitsText(d))+' · '+money(d.area)+' м²'+(d.expSign?' · ожидалось '+ymLabel(d.expSign):'')}));
   if(kind==='late') showDealList('Ожидаемый месяц подписания прошёл','Откройте карточку и обновите ожидаемый месяц или этап сделки',rows(f.late));
   else showDealList('Сделки в работе без ожидаемой даты подписания','Они не попадают в прогноз — откройте карточку и укажите ожидаемый месяц подписания',rows(f.noDate));
 }
@@ -2070,7 +2105,7 @@ function toggleTG(i){const k=tGroups[i]&&tGroups[i].key; if(!k)return; tOpen[k]=
 function dealRowHTML(d,sub){
   const st=STAGES.find(s=>s.id===d.stage)||{name:d.stage,color:'#7e9bb6'};
   const name=sub
-    ?`<div class="cellname sub"><span class="subarrow">↳</span>${dealFloors(d).length?('этаж '+dealFloorsLabel(d)):'этаж не назначен'}${(d.units&&d.units.length)?(' · пом. '+d.units.join(', ')):''}</div>`
+    ?`<div class="cellname sub"><span class="subarrow">↳</span>${dealFloors(d).length?('этаж '+dealFloorsLabel(d)):'этаж не назначен'}${(d.units&&d.units.length)?(' · пом. '+dealUnitsText(d)):''}</div>`
     :`<div class="cellname"><span class="av">${initials(d.tenant)}</span>${d.tenant}</div>`;
   return `<tr class="${sub?'trow-sub':''}${isLost(d)?' trow-lost':''}" onclick="openDeal('${d.id}')">
       <td>${name}</td>
@@ -2142,7 +2177,7 @@ const SUM_COLS=[
   {k:'industry',t:'Отрасль',v:d=>d.industry||''},
   {k:'phone',t:'Телефон',v:d=>d.phone||''},
   {k:'email',t:'Email',v:d=>d.email||''},
-  {k:'units',t:'Помещения',v:d=>(d.units||[]).join(', '),txt:1},
+  {k:'units',t:'Помещения',v:d=>dealUnitsText(d),txt:1},
   {k:'floors',t:'Этаж',v:d=>dealFloorsLabel(d),txt:1},
   {k:'area',t:'Площадь, м²',v:d=>+d.area||'',s:d=>d.area?sumNum(d.area):'',r:1},
   {k:'rate',t:'Ставка, $/м²',v:d=>d.area?dealRate(d):'',s:d=>d.area?sumNum(dealRate(d)):'',r:1},
@@ -2239,7 +2274,7 @@ function drawLeads(){
       <td style="color:var(--ink-soft)">${esc(d.industry||'')}</td>
       <td>${p?`<span class="lead-prio p${p}">П${p}</span>`:'<span style="color:var(--ink-soft)">—</span>'}</td>
       <td style="color:var(--ink-soft)">${esc([d.phone,d.email].filter(x=>(x||'').trim()).join(' · '))||'—'}</td>
-      <td class="num">${(d.units||[]).length?esc(d.units.join(', '))+' · '+money(d.area)+' м²':'—'}</td>
+      <td class="num">${(d.units||[]).length?esc(dealUnitsText(d))+' · '+money(d.area)+' м²':'—'}</td>
       <td>${t?esc(t.text)+(t.date?' · '+fmtDay(t.date):''):'<span style="color:var(--ink-soft)">нет задач</span>'}</td>
     </tr>`; }).join('')}
   </tbody></table>`;
@@ -2274,7 +2309,7 @@ function unitClaimLabel(fl,num,filter){
   if(filter) ds=ds.filter(d=>d.stage==='won'||filter.has(d.id));
   if(!ds.length) return '';
   const prim=ds.find(d=>d.stage==='won')||ds.slice().sort((a,b)=>(a.created||0)-(b.created||0))[0];
-  const name=(prim.tenant||'Сделка').trim().toUpperCase();
+  const tg=dealVarTag(prim,num), name=(prim.tenant||'Сделка').trim().toUpperCase()+(tg?' · '+tg:'');
   return ds.length>1? name+' +'+(ds.length-1) : name;
 }
 /* ---------- подписи помещений ----------
@@ -2542,14 +2577,14 @@ function openDeal(id){
     floor:0,units:[],area:0,rate:0,agreedRate:'',term:36,note:'',
     basis:'',priority:'',scores:{},tasks:[],acts:[]},newDealPreset||{});
   newDealPreset=null;
-  dealUnits=(d.units||[]).slice();
+  dealVarsLoad(d); signVarNote='';
   dealFloorsSel=dealFloors(d).slice();
   const dr=document.getElementById('drawer');
   dr.innerHTML=`
     <header class="df-top">
       <div>
         <h2>${id?esc(d.tenant)||'Сделка':'Карточка арендатора'}</h2>
-        <div class="df-sub">${id?'$'+money(d.area*dealRate(d))+' / мес · '+(dealFloors(d).length?('этаж '+dealFloorsLabel(d)+((d.units&&d.units.length)?(' · помещ. '+d.units.join(', ')):'')):'этаж не назначен')+' · '+((STAGES.find(s=>s.id===d.stage)||{}).name||''):'Заполните карточку арендатора'}</div>
+        <div class="df-sub">${id?'$'+money(d.area*dealRate(d))+' / мес · '+(dealFloors(d).length?('этаж '+dealFloorsLabel(d)+((d.units&&d.units.length)?(' · помещ. '+dealUnitsText(d)):'')):'этаж не назначен')+' · '+((STAGES.find(s=>s.id===d.stage)||{}).name||''):'Заполните карточку арендатора'}</div>
       </div>
       <div class="df-actions">
         ${id?'<button class="btn danger" onclick="delDeal()">Удалить</button>':''}
@@ -2572,9 +2607,11 @@ function openDeal(id){
         <div class="field"><label>Этажи <span class="autohint">выберите этаж, чтобы увидеть его помещения</span></label>
           <div class="unitchips" id="f_floors">${floorChips()}</div></div>
         <div class="field"><label>Помещения <span class="autohint">отметьте помещения сделки — площадь и ставка посчитаются сами</span></label>
-          <div class="unitchips" id="f_units">${unitChipsMulti()}</div></div>
+          <div class="varbar" id="f_vars">${varBarHTML()}</div>
+          <div class="unitchips" id="f_units">${unitChipsMulti()}</div>
+          <div class="varsum" id="f_varsum">${varSumHTML()}</div></div>
         <div class="frow2">
-          <div class="field"><label>Площадь, м² <span class="autohint">сумма помещений</span></label><input id="f_area" class="ro" type="number" value="${d.area}" readonly tabindex="-1" title="Считается из выбранных помещений — вручную не вводится"></div>
+          <div class="field"><label>Площадь, м² <span class="autohint" id="f_area_h">${dealVarsSel.length>1?'сумма помещений варианта 1':'сумма помещений'}</span></label><input id="f_area" class="ro" type="number" value="${d.area}" readonly tabindex="-1" title="Считается из выбранных помещений — вручную не вводится"></div>
           <div class="field"><label>Базовая ставка, $/м² <span class="autohint">из «Исходных данных»</span></label><input id="f_rate" class="ro" type="number" value="${d.rate}" readonly tabindex="-1" title="Средняя ставка выбранных помещений. Меняется только в «Исходных данных»"></div>
         </div>
         <div class="field"><label>💵 Согласованная ставка, $/м²·мес <span class="autohint">если задана — идёт в расчёты на дашборде</span></label><input id="f_agreed" type="number" min="0" step="0.01" value="${d.agreedRate==null?'':d.agreedRate}" placeholder="напр. 40 (если отличается от базовой)"></div>
@@ -2642,7 +2679,8 @@ const DEAL_FORM=[['f_tenant','tenant'],['f_industry','industry'],['f_basis','bas
 function dealFormVals(){
   const g=id=>{const e=document.getElementById(id);return e?e.value:'';};
   const on=document.querySelector('#f_temp button.on');
-  const v={units:dealUnits.slice().sort().join('|'),temp:tempPick||(on?on.dataset.t:''),newtask:g('f_newtask').trim()};
+  const ev=dealVarsEff();
+  const v={units:dealUnits.slice().sort().join('|'),vars:ev.length>1?ev.map(x=>x.slice().sort().join(',')).join('|'):'',temp:tempPick||(on?on.dataset.t:''),newtask:g('f_newtask').trim()};
   DEAL_FORM.forEach(([id,f])=>{ v[f]=(f==='tenant')?g(id).trim():g(id); });
   return v;
 }
@@ -2657,10 +2695,10 @@ function syncDealForm(){
   DEAL_FORM.forEach(([id,f])=>{ if(cur[f]!==dealOpen[f]) return;
     const e=document.getElementById(id); if(!e) return;
     e.value=(d[f]==null?'':d[f]); dealOpen[f]=(f==='tenant')?e.value.trim():e.value; });
-  if(cur.units===dealOpen.units){
-    dealUnits=(d.units||[]).slice(); dealFloorsSel=[...new Set(dealFloorsSel.concat(dealFloors(d)))];
-    document.getElementById('f_floors').innerHTML=floorChips(); document.getElementById('f_units').innerHTML=unitChipsMulti(); recalcUnitTotals();
-    dealOpen.units=dealUnits.slice().sort().join('|');
+  if(cur.units===dealOpen.units && cur.vars===dealOpen.vars){
+    dealVarsLoad(d); dealFloorsSel=[...new Set(dealFloorsSel.concat(dealFloors(d)))];
+    document.getElementById('f_floors').innerHTML=floorChips(); refreshDealUnits();
+    const nv=dealFormVals(); dealOpen.units=nv.units; dealOpen.vars=nv.vars;
   }
   if(cur.temp===dealOpen.temp && !tempPick){
     document.querySelectorAll('#f_temp button').forEach(b=>b.classList.toggle('on',b.dataset.t===d.temp)); dealOpen.temp=d.temp||'';
@@ -2690,6 +2728,59 @@ let tempPick=null;
 function pickTemp(k){tempPick=k;document.querySelectorAll('#f_temp button').forEach(b=>b.classList.toggle('on',b.dataset.t===k));}
 let dealUnits=[];
 let dealFloorsSel=[];
+/* варианты в открытой карточке: dealVarsSel — [[помещения V1],[V2],…], dealVarCur — какой вариант сейчас отмечают;
+   dealUnits — все помещения всех вариантов */
+let dealVarsSel=[[]], dealVarCur=0, signVarNote='';
+const dealVarsEff=()=>{ const e=dealVarsSel.map(v=>[...new Set(v)]).filter(v=>v.length); return e.length?e:[[]]; };   // без пустых вариантов
+function dealVarsSync(){ dealUnits=[...new Set(dealVarsSel.flat())]; }
+function dealVarsLoad(d){ dealVarsSel=dealVariants(d).map(v=>v.slice()); if(!dealVarsSel.length) dealVarsSel=[[]]; dealVarCur=0; dealVarsSync(); }
+function varBarHTML(){
+  if(dealVarsSel.length<2) return `<button type="button" class="uchip var-add" onclick="addDealVar()" title="Если арендатор выбирает между несколькими помещениями или этажами">＋ Добавить вариант</button><span class="autohint" style="align-self:center">если арендатор выбирает между несколькими помещениями или этажами</span>`;
+  return dealVarsSel.map((v,i)=>`<button type="button" class="uchip ${i===dealVarCur?'on':''}" onclick="pickDealVar(${i})">Вариант ${i+1}${i===0?' · основной':''}</button>`).join('')
+    +`<button type="button" class="uchip var-add" onclick="addDealVar()">＋ Добавить вариант</button>`
+    +(dealVarCur>0?`<button type="button" class="uchip var-act" onclick="mainDealVar()" title="Вариант ${dealVarCur+1} станет вариантом 1 — по нему считаются площадь, доход и прогноз">Сделать основным</button>`:'')
+    +`<button type="button" class="uchip var-act" onclick="delDealVar()">Убрать вариант ${dealVarCur+1}</button>`
+    +`<div class="autohint" style="width:100%">Отмечайте помещения выбранного варианта. Варианты — альтернативы: арендатор возьмёт только один. В площадь, доход и прогноз идёт вариант 1; в презентации помещения помечаются V1, V2…</div>`;
+}
+function varSumHTML(){
+  if(dealVarsSel.length<2) return '';
+  return dealVarsSel.map((v,i)=>{ const t=unitsTotals(v);
+    return `<div><b>V${i+1}</b>${i===0?' · основной':''} — ${v.length?esc(unitsShort(v))+' · '+money(t.area)+' м²'+(t.rate?' · $'+t.rate:''):'помещения не отмечены'}</div>`; }).join('');
+}
+function refreshDealUnits(){
+  dealVarsSync();
+  document.getElementById('f_vars').innerHTML=varBarHTML();
+  document.getElementById('f_units').innerHTML=unitChipsMulti();
+  document.getElementById('f_varsum').innerHTML=varSumHTML();
+  recalcUnitTotals();
+}
+function moveFloorToVar(fn){   // отмеченные помещения этажа — только в выбранный вариант
+  const us=dealUnits.filter(u=>unitFloorOf(u)===fn), cur=dealVarsSel[dealVarCur]; if(!cur||!us.length) return;
+  dealVarsSel.forEach((v,i)=>{ if(i!==dealVarCur) dealVarsSel[i]=v.filter(u=>!us.includes(u)); });
+  us.forEach(u=>{ if(!cur.includes(u)) cur.push(u); });
+  refreshDealUnits();
+}
+function addDealVar(){ dealVarsSel.push([]); dealVarCur=dealVarsSel.length-1; refreshDealUnits(); }
+function pickDealVar(i){ dealVarCur=i; refreshDealUnits(); }
+function mainDealVar(){ const v=dealVarsSel.splice(dealVarCur,1)[0]; dealVarsSel.unshift(v); dealVarCur=0; refreshDealUnits(); }
+function delDealVar(){ dealVarsSel.splice(dealVarCur,1); if(!dealVarsSel.length) dealVarsSel=[[]]; dealVarCur=Math.min(dealVarCur,dealVarsSel.length-1); refreshDealUnits(); }
+/* «Подписано» при нескольких вариантах: спрашиваем, какой подписан; остальные варианты из сделки уходят */
+function askSignVariant(vs){
+  document.getElementById('modalBox').innerHTML=`<div style="padding:22px 24px">
+      <h2 style="margin-bottom:6px">Какой вариант подписан?</h2>
+      <div class="sub" style="margin-bottom:16px">У сделки несколько вариантов помещений. В подписанной сделке остаётся один — помещения остальных вариантов освободятся.</div>
+      <div style="display:flex;flex-direction:column;gap:8px;align-items:stretch">
+        ${vs.map((v,i)=>`<button class="btn" style="text-align:left" onclick="pickSignVariant(${i})"><b>V${i+1}</b> — ${esc(unitsShort(v))} · ${money(unitsTotals(v).area)} м²</button>`).join('')}
+        <button class="btn" onclick="closeModal()">Вернуться к карточке</button>
+      </div></div>`;
+  document.getElementById('modalScrim').classList.add('open');
+}
+function pickSignVariant(i){
+  const vs=dealVarsEff(); if(!vs[i]) return;
+  signVarNote='Подписан вариант V'+(i+1)+': '+unitsShort(vs[i])+'. Сняты варианты: '+vs.map((v,j)=>j===i?'':'V'+(j+1)+' ('+unitsShort(v)+')').filter(Boolean).join(', ');
+  dealVarsSel=[vs[i].slice()]; dealVarCur=0; refreshDealUnits();
+  closeModal(); saveDeal();
+}
 function floorChips(){
   return [...DB.floors].filter(f=>f.active).sort((a,b)=>a.n-b.n).map(f=>{
     const on=dealFloorsSel.includes(f.n);
@@ -2701,33 +2792,34 @@ function unitChipsMulti(){
   return [...dealFloorsSel].sort((a,b)=>a-b).map(fn=>{
     const us=floorUnits(fn);
     const chips=us.length?us.map(u=>{
-      const on=dealUnits.includes(u.number);
-      const busy=on?null:dealsOnUnit(fn,u.number).find(x=>x.stage==='won'&&x.id!==editId);
+      const sel=dealUnits.includes(u.number), on=(dealVarsSel[dealVarCur]||[]).includes(u.number);   // sel — в любом варианте, on — в выбранном
+      const tag=dealVarsSel.length>1?dealVarsSel.map((v,i)=>v.includes(u.number)?'V'+(i+1):'').filter(Boolean).join('/'):'';
+      const busy=sel?null:dealsOnUnit(fn,u.number).find(x=>x.stage==='won'&&x.id!==editId);
       if(busy) return `<button type="button" class="uchip busy" disabled title="Договор подписан: ${esc(busy.tenant)}">${esc(u.number)} · занято</button>`;
-      return `<button type="button" class="uchip ${on?'on':''}" onclick="toggleUnitChip('${esc(u.number)}')">${esc(u.number)} · ${u.area==null?'?':Math.round(u.area)} м²${u.rate?(' · $'+u.rate):''}</button>`;
+      return `<button type="button" class="uchip ${on?'on':(sel?'alt':'')}" onclick="toggleUnitChip('${esc(u.number)}')"${sel&&!on?' title="Отмечено в другом варианте. Нажмите, чтобы добавить и в этот"':''}>${tag?tag+' · ':''}${esc(u.number)} · ${u.area==null?'?':Math.round(u.area)} м²${u.rate?(' · $'+u.rate):''}</button>`;
     }).join(''):'<div class="muted">Нет помещений</div>';
-    return `<div class="uchip-floor"><div class="uchip-floor-h">Этаж ${fn}</div><div class="unitchips">${chips}</div></div>`;
+    const cur=dealVarsSel[dealVarCur]||[], mv=dealVarsSel.length>1 && us.some(u=>dealUnits.includes(u.number)&&!cur.includes(u.number));   // на этаже есть помещения других вариантов
+    return `<div class="uchip-floor"><div class="uchip-floor-h">Этаж ${fn}${mv?` <a href="#" onclick="moveFloorToVar(${fn});return false" style="text-transform:none;letter-spacing:0;font-weight:600;margin-left:8px;color:var(--steel-500);text-decoration:underline">перенести отмеченные в вариант ${dealVarCur+1}</a>`:''}</div><div class="unitchips">${chips}</div></div>`;
   }).join('');
 }
 function recalcUnitTotals(){
   let area=0,val=0;
-  dealUnits.forEach(n=>{const u=unitByNum(n); if(u){area+=(u.area||0); val+=(u.area||0)*(u.rate||0);}});
+  const ev=dealVarsEff(), h=document.getElementById('f_area_h'); if(h) h.textContent=ev.length>1?'сумма помещений варианта 1':'сумма помещений';
+  ev[0].forEach(n=>{const u=unitByNum(n); if(u){area+=(u.area||0); val+=(u.area||0)*(u.rate||0);}});
   document.getElementById('f_area').value=area?+area.toFixed(2):0;
   document.getElementById('f_rate').value=area?+(val/area).toFixed(2):0;
 }
 function toggleUnitChip(num){
-  const i=dealUnits.indexOf(num);
-  if(i>=0)dealUnits.splice(i,1); else dealUnits.push(num);
-  document.getElementById('f_units').innerHTML=unitChipsMulti();
-  recalcUnitTotals();
+  const cur=dealVarsSel[dealVarCur]||(dealVarsSel[dealVarCur=0]=dealVarsSel[0]||[]), i=cur.indexOf(num);
+  if(i>=0)cur.splice(i,1); else cur.push(num);
+  refreshDealUnits();
 }
 function toggleFloorChip(n){
   const i=dealFloorsSel.indexOf(n);
-  if(i>=0){ dealFloorsSel.splice(i,1); dealUnits=dealUnits.filter(num=>unitFloorOf(num)!==n); }
+  if(i>=0){ dealFloorsSel.splice(i,1); dealVarsSel=dealVarsSel.map(v=>v.filter(num=>unitFloorOf(num)!==n)); }
   else dealFloorsSel.push(n);
   document.getElementById('f_floors').innerHTML=floorChips();
-  document.getElementById('f_units').innerHTML=unitChipsMulti();
-  recalcUnitTotals();
+  refreshDealUnits();
 }
 function esc(s){return (s||'').replace(/"/g,'&quot;').replace(/</g,'&lt;');}
 let drawerInHistory=false;
@@ -2781,15 +2873,16 @@ async function saveDeal(){
   const tenant=cur.tenant;
   if(!tenant){ alert('Введите название арендатора.'); document.getElementById('f_tenant').focus(); return false; }
   const stage=cur.stage;
-  const units=[...new Set(dealUnits)];
+  const vs=dealVarsEff(), units=[...new Set(vs.flat())];
   // подписанный договор всегда привязан к помещениям — иначе занятость на дашборде и планах не сойдётся
   if(stage==='won' && !units.length){ alert('Чтобы поставить этап «Подписано», отметьте помещения сделки.'); return false; }
+  if(stage==='won' && vs.length>1){ askSignVariant(vs); return false; }   // подписывается один вариант
   if(stage==='won'){
     const busy=units.map(n=>({n,o:dealsOnUnit(unitFloorOf(n),n).find(x=>x.stage==='won'&&x.id!==editId)})).filter(x=>x.o);
     if(busy.length){ alert('Помещение уже занято подписанным договором:\n'+busy.map(x=>x.n+' — '+x.o.tenant).join('\n')+'\n\nУберите его из этой сделки или измените ту сделку.'); return false; }
   }
   const now=Date.now();
-  const all={tenant,industry:cur.industry,email:cur.email,phone:cur.phone,basis:cur.basis,units,
+  const all={tenant,industry:cur.industry,email:cur.email,phone:cur.phone,basis:cur.basis,units,vars:(vs.length>1?vs:undefined),
     agreedRate:(cur.agreedRate===''?'':+cur.agreedRate),term:+cur.term,stage,temp:cur.temp||'cold',note:cur.note,expSign:cur.expSign||''};
   const ntDate=document.getElementById('f_newtaskdate').value, nt=cur.newtask;   // набранная, но не добавленная задача — не теряем
   const newTask=()=>({id:'t'+now,text:nt,date:ntDate,done:false,comment:'',u:now});
@@ -2802,11 +2895,12 @@ async function saveDeal(){
     if(!d){ alert('Сделка была удалена другим пользователем.'); closeDrawerNow(); return false; }
     const oldStage=d.stage; oldKey=tenantKey(d);
     upd={}; Object.keys(all).forEach(k=>{ if(!dealOpen || cur[k]!==dealOpen[k]) upd[k]=all[k]; });   // только то, что изменили здесь
+    if('units' in upd || 'vars' in upd){ upd.units=all.units; upd.vars=all.vars; }   // помещения и их разбивка на варианты сохраняются вместе
     const others=DB.deals.filter(x=>x.id!==editId&&tenantKey(x)===oldKey).length;
     if('tenant' in upd && oldKey && tenant.toLowerCase()!==oldKey && others){
       renameAll=confirm('У арендатора «'+d.tenant+'» есть ещё сделки: '+others+'.\n\nОК — переименовать во всех его сделках.\nОтмена — изменить название только в этой сделке.');
     }
-    Object.assign(d,upd); stamp(d,Object.keys(upd)); d.updated=now;
+    Object.assign(d,upd); if(!d.vars) delete d.vars; stamp(d,Object.keys(upd)); d.updated=now;
     if(nt){ (d.tasks=d.tasks||[]).push(newTask());
       (d.acts=d.acts||[]).unshift({type:'task',t:'Запланировано: '+nt+(ntDate?' ('+fmtDay(ntDate)+')':''),ts:now}); }
     if(oldStage!==d.stage){
@@ -2822,12 +2916,14 @@ async function saveDeal(){
       if(sib && !String(all[f]||'').trim()) all[f]=sib[f]||''; else if(String(all[f]||'').trim()) upd[f]=all[f]; });
     d=Object.assign({id:'d'+now,priority:'',scores:{},created:now,updated:now,files:[],
       tasks:nt?[newTask()]:[],acts:[{type:'create',t:'Сделка создана',ts:now}]},all);
+    if(!d.vars) delete d.vars;
     stamp(d,Object.keys(all));
     if(d.stage==='lost'){d.lostFrom='lead';d.lostAt=now;}
     if(d.stage==='won'){d.signedAt=now;d.acts.unshift(wonAct());}
     DB.deals.push(d);
     createdLead=(d.stage==='lead');
   }
+  if(signVarNote){ (d.acts=d.acts||[]).unshift({type:'note',t:signVarNote,ts:now-1}); signVarNote=''; }
   // название и контакты арендатора едины для всех его сделок: изменённые здесь поля уходят в остальные его сделки
   const key=tenantKey(d), tenFields=TEN.filter(f=>f in upd);
   DB.deals.forEach(x=>{ if(x===d) return; const k=tenantKey(x);
@@ -3023,7 +3119,7 @@ function buildReport(){
   const now=new Date(), stamp=dmy(now.getTime())+' '+now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
   const perLabel=pr.label.replace(/^за /,'');
   const sName=id=>(STAGES.find(s=>s.id===id)||{}).name||id;
-  const place=d=>(d.units||[]).length?esc(d.units.join(', ')):'—';
+  const place=d=>(d.units||[]).length?esc(dealUnitsText(d)):'—';
   const nextTask=d=>{ const t=(d.tasks||[]).filter(x=>!x.done).sort((x,y)=>(x.date||'9999').localeCompare(y.date||'9999'))[0]; return t?esc(t.text)+(t.date?' · '+dmy(new Date(t.date+'T00:00:00').getTime()):''):'—'; };
   const share=k=>o.total?o[k].a/o.total*100:0;
   const sgn=share('booked')+share('nr'), kpS=sgn+share('kp'), allS=kpS+share('talks');
@@ -3112,7 +3208,7 @@ function exportCSV(){
   const rows=DB.deals.slice().sort((a,b)=>(a.floor||0)-(b.floor||0)).map(d=>{
     const nt=(d.tasks||[]).filter(t=>!t.done).sort((a,b)=>(a.date||'').localeCompare(b.date||''))[0];
     return [
-    d.floor||'', (d.units||[]).join(' '), d.tenant, d.industry, d.area, d.rate, (d.agreedRate==null||d.agreedRate==='')?'':d.agreedRate, d.area*dealRate(d),
+    d.floor||'', (dealVariants(d).length>1?dealUnitsText(d):(d.units||[]).join(' ')), d.tenant, d.industry, d.area, d.rate, (d.agreedRate==null||d.agreedRate==='')?'':d.agreedRate, d.area*dealRate(d),
     (STAGES.find(s=>s.id===d.stage)||{}).name||d.stage, TEMPS[d.temp]||'',
     nt?(nt.text+(nt.date?' ('+fmtDay(nt.date)+')':'')):''
   ].map(q).join(';');});
@@ -3459,15 +3555,21 @@ function numRanges(ns){
 /* ---------- лист этажа «Leasing Status Layout» (холст) ---------- */
 const DOC_COL={name:'#d613b0',area:'#111111',kind:'#e8731a',num:'#1f3fb5'};
 const docTenantName=d=>(d.tenant||'').trim().toUpperCase();
-/* претенденты помещения: подписанный — один; иначе все, по дате сделки. names: 'all' | 'signed' | 'none' */
-function docUnitNameList(fl,num,names){
+/* претенденты помещения: подписанный — один; иначе все, по дате сделки. names: 'all' | 'signed' | 'none'.
+   → [{n:НАЗВАНИЕ, tag:'' | 'V1' | 'V1/V2'}]; tag — вариант сделки, если арендатор выбирает между несколькими */
+function docUnitClaims(fl,num,names){
   if(names==='none') return [];
   const ds=dealsOnUnit(fl,num).slice().sort((a,b)=>(b.stage==='won')-(a.stage==='won')||(a.created||0)-(b.created||0));
   const won=ds.find(d=>d.stage==='won');
-  if(won) return [docTenantName(won)];
+  if(won) return [{n:docTenantName(won),tag:''}];
   if(names==='signed') return [];
-  return [...new Set(ds.map(docTenantName).filter(Boolean))];
+  const out=[];
+  ds.forEach(d=>{ const n=docTenantName(d); if(!n) return;
+    let x=out.find(c=>c.n===n); if(!x){ x={n,tag:''}; out.push(x); }
+    dealVarTag(d,num).split('/').filter(Boolean).forEach(t=>{ if(!x.tag.split('/').includes(t)) x.tag=x.tag?x.tag+'/'+t:t; }); });
+  return out;
 }
+function docUnitNameList(fl,num,names){ return docUnitClaims(fl,num,names).map(c=>c.n); }
 /* Цвета названий претендентов этажа. Если помещение рассматривают несколько арендаторов, название каждого из них
    пишется своим цветом на всех его помещениях этажа — чтобы строки разных компаний не сливались.
    Сами площади не выделяются (решение 11.12.2026: контуры зон убраны). → {ИМЯ:цвет} */
@@ -3487,7 +3589,7 @@ function docNameColors(fd,names){
    Несколько претендентов — каждый своей строкой, все названия; длинное название может переноситься на две строки. */
 function docOfficeLabel(fd,o,opt,cols){
   const fl=+fd.floor, num=planIdToUnit(fd.floor,o.id), ppm=fd.ppm||40, cap=1.5*ppm;
-  const names=docUnitNameList(fl,num,opt.names||'all');
+  const claims=docUnitClaims(fl,num,opt.names||'all'), names=claims.map(c=>c.n), tagOf={}; claims.forEach(c=>{ tagOf[c.n]=c.tag?' · '+c.tag:''; });
   const colOf=n=>(cols&&cols[n])||DOC_COL.name;
   const ar=lblLine(o.area.toFixed(2)+' m²',1,400,DOC_COL.area), kd=lblLine(unitKind(num).toUpperCase(),0.72,400,DOC_COL.kind), no=lblLine(o.id,0.92,400,DOC_COL.num);
   const variants=[];
@@ -3496,8 +3598,8 @@ function docOfficeLabel(fd,o,opt,cols){
       for(let i=0;i<t.length;i++) if(t[i]===' '){ const d=Math.abs(i-t.length/2); if(!best||d<best.d) best={i,d}; }
       return best?[t.slice(0,best.i),t.slice(best.i+1)]:[t]; };
     const lim=names.length>1?14:0, canSplit=names.some(n=>n.length>lim&&n.includes(' '));
-    const one=k=>names.map(n=>lblLine(n,k,400,colOf(n)));
-    const two=k=>names.flatMap(n=>(n.length>lim?mid(n):[n]).map(t=>lblLine(t,k,400,colOf(n))));
+    const one=k=>names.map(n=>lblLine(n+tagOf[n],k,400,colOf(n)));
+    const two=k=>names.flatMap(n=>{ const ps=n.length>lim?mid(n):[n]; return ps.map((t,i)=>lblLine(t+(i===ps.length-1?tagOf[n]:''),k,400,colOf(n))); });
     const add=(k,tail,w)=>{ variants.push([one(k).concat(tail),w]); if(canSplit) variants.push([two(k).concat(tail),w]); };
     [1,0.82,0.66,0.54,0.44].forEach(k=>add(k,[ar,kd,no],k>=0.66?0.55+0.45*k:k*1.15));
     [0.66,0.5].forEach(k=>add(k,[ar,no],0.3+0.25*k));
@@ -3505,7 +3607,7 @@ function docOfficeLabel(fd,o,opt,cols){
   }else{
     variants.push([[ar,kd,no],1]); variants.push([[ar,no],0.5]); variants.push([[no],0.25]);
   }
-  return fitLabel('doc|'+fd.floor+'|'+o.id+'|'+names.map(n=>n+colOf(n)).join('/')+'|'+o.area+'|'+kd.t,shapeRings(o),variants,cap);
+  return fitLabel('doc|'+fd.floor+'|'+o.id+'|'+names.map(n=>n+tagOf[n]+colOf(n)).join('/')+'|'+o.area+'|'+kd.t,shapeRings(o),variants,cap);
 }
 function docAuxLabel(fd,a,i){
   if(a.kind==='corridor') return null;
@@ -3563,6 +3665,10 @@ function renderLayoutSheet(fd,img,opt){
     cx.strokeStyle='#e1e5e9'; cx.lineWidth=1; cx.beginPath(); cx.moveTo(lx+62,y+rh/2); cx.lineTo(cP+6,y+rh/2); cx.stroke(); });
   const yT=ly+rh*(PLAN_ORDER.length+1)+2; cx.fillStyle='#222'; cx.font='400 22px '+DOC_FONT;
   cx.textAlign='right'; cx.fillText('TOTAL',lx+400,yT); cx.fillText(fmtDot(tot),cA,yT); cx.fillText('100 %',cP,yT);
+  // сноска: на листе есть помещения, которые арендатор рассматривает как один из вариантов
+  if(fd.offices.some(o=>docUnitClaims(fl,planIdToUnit(fd.floor,o.id),opt.names||'all').some(c=>c.tag))){
+    cx.textAlign='left'; cx.fillStyle='#555'; cx.font='400 18px '+DOC_FONT;
+    cx.fillText('V1, V2 — alternative options considered by the same company: only one of them will be leased.',lx+6,yT+46); }
   // нижняя полоса
   const sy=1626, x2=W-14;
   cx.strokeStyle='#cfd4d9'; cx.lineWidth=1.2;
@@ -3584,6 +3690,7 @@ function renderLayoutSheet(fd,img,opt){
 function leasingOverview(){
   const terr=new Set(); planFloors().forEach(pf=>pf.offices.forEach(o=>{ if((o.terr||[]).length) terr.add(o.id); }));   // помещения с террасой
   const G={signed:{},terms:{},talks:{}}, hp={area:0,full:[],part:[]}, A={hp:0,signed:0,terms:0,talks:0,free:0,total:0};
+  const tagName=(d,num)=>{ const n=(d.tenant||'').trim().toUpperCase(), t=dealVarTag(d,num); return n&&t?n+' · '+t:n; };   // «PHILIP MORRIS · V1»
   (DB.floors||[]).filter(f=>f.active&&(f.units||[]).length).sort((a,b)=>a.n-b.n).forEach(f=>{
     const hpUnits=[];
     f.units.forEach(u=>{ const st=unitStatus(f.n,u.number), a=+u.area||0; A.total+=a;
@@ -3591,15 +3698,23 @@ function leasingOverview(){
       const add=(bucket,key,name)=>{ const g=bucket[key]=bucket[key]||{fl:f.n,name,units:[],area:0,all:f.units.length}; g.units.push(planId(u.number)); g.area+=a; if(terr.has(planId(u.number))) g.terr=true; };
       if(st==='nr'){ A.hp+=a; hpUnits.push(planId(u.number)); }
       else if(st==='booked'){ const w=ds.find(d=>d.stage==='won'&&!isHP(d)); A.signed+=a; add(G.signed,w.id+'|'+f.n,(w.tenant||'').trim().toUpperCase()); }
-      else if(st==='kp'){ const w=ds.find(d=>d.stage==='loi'); A.terms+=a; add(G.terms,w.id+'|'+f.n,(w.tenant||'').trim().toUpperCase()); }
-      else if(st==='talks'){ const nm=[...new Set(ds.map(d=>(d.tenant||'').trim().toUpperCase()).filter(Boolean))].join(' / '); A.talks+=a; add(G.talks,nm+'|'+f.n,nm); }
+      else if(st==='kp'){ const w=ds.find(d=>d.stage==='loi'), nm=tagName(w,u.number); A.terms+=a; add(G.terms,w.id+'|'+f.n+'|'+nm,nm); }
+      else if(st==='talks'){ const nm=[...new Set(ds.map(d=>tagName(d,u.number)).filter(Boolean))].join(' / '); A.talks+=a; add(G.talks,nm+'|'+f.n,nm); }
       else A.free+=a; });
     if(hpUnits.length){ if(hpUnits.length===f.units.length) hp.full.push(f.n); else hp.part.push(f.n+' ('+unitRanges(hpUnits)+')'); }
   });
   const nb=t=>String(t).replace(/ /g,'\u00a0');
   const line=g=>'<b>'+nb(g.fl+(g.units.length===g.all?'':' ('+unitRanges(g.units)+')'))+'</b> — '+esc(g.name)+' —\u00a0'+nb(fmtDot(g.area))+'\u00a0m²'+(g.terr?nb(' (incl. terrace)'):'');
   const lines=b=>Object.values(b).sort((x,y)=>x.fl-y.fl||String(x.units[0]).localeCompare(String(y.units[0]),'en',{numeric:true})).map(line);
-  return {A, hpText:numRanges(hp.full).concat(hp.part).join(', '), signed:lines(G.signed), terms:lines(G.terms), talks:lines(G.talks)};
+  // сделки с вариантами — отдельной строкой: «PHILIP MORRIS — V1: 13 — 961.50 m²; V2: 14 (14.05–14.09) — 537.00 m²»
+  const alt={terms:[],talks:[]};
+  const where=v=>{ const by={}; v.forEach(u=>{ const n=unitFloorOf(u); (by[n]=by[n]||[]).push(u); });
+    return Object.keys(by).map(Number).sort((a,b)=>a-b).map(n=>by[n].length===floorUnits(n).length?String(n):n+' ('+unitRanges(by[n].map(planId))+')').join(', '); };
+  DB.deals.filter(d=>!isLost(d)&&d.stage!=='won'&&(d.tenant||'').trim()).sort((x,y)=>x.tenant.trim().localeCompare(y.tenant.trim(),'en')).forEach(d=>{
+    const vs=dealVariants(d); if(vs.length<2) return;
+    (d.stage==='loi'?alt.terms:alt.talks).push('<b>'+esc(d.tenant.trim().toUpperCase())+'</b> — '+vs.map((v,i)=>nb('V'+(i+1)+': '+where(v)+' — '+fmtDot(unitsTotals(v).area)+' m²')).join('; ')); });
+  const withAlt=(ls,al)=>al.length?ls.concat(['Alternative options (only one of V1, V2 will be leased):']).concat(al):ls;
+  return {A, hpText:numRanges(hp.full).concat(hp.part).join(', '), signed:lines(G.signed), terms:withAlt(lines(G.terms),alt.terms), talks:withAlt(lines(G.talks),alt.talks)};
 }
 
 /* масштаб таблицы Overview, при котором она целиком помещается на слайд: rows — списки строк столбца «Floors / Companies» */
@@ -3707,10 +3822,12 @@ function openKpDialog(id){
   const d=DB.deals.find(x=>x.id===id); if(!d) return;
   if(!(d.units||[]).length){ alert('В сделке не отмечены помещения. Откройте карточку сделки и отметьте помещения — без них предложение не составить.'); return; }
   const o=Object.assign({},kpBase(),d.offer||{}), now=Date.now();
-  const rate=dealRate(d);
+  const vs=dealVariants(d);
   document.getElementById('modalBox').innerHTML=`<div style="padding:22px 24px">
       <h2 style="margin-bottom:4px">Коммерческое предложение</h2>
-      <div class="sub" style="margin-bottom:14px"><b>${esc(d.tenant)}</b> · помещения ${esc(d.units.map(planId).join(', '))} · ${fmtDot(d.area)} м² · ставка $${rate||'—'}/м²·мес<br>Арендатор, помещения и ставка берутся из сделки — изменить их можно в карточке сделки.</div>
+      <div class="sub" style="margin-bottom:14px" id="kpSub">${kpSubHTML(d,0)}</div>
+      ${vs.length>1?`<div class="field"><label>Вариант помещений <span class="autohint">предложение составляется на один вариант</span></label>
+        <select id="kpVar" onchange="document.getElementById('kpSub').innerHTML=kpSubHTML(DB.deals.find(x=>x.id==='${d.id}'),+this.value)">${vs.map((v,i)=>`<option value="${i}">V${i+1} — ${esc(unitsShort(v,planId))} · ${fmtDot(unitsTotals(v).area)} м²</option>`).join('')}</select></div>`:''}
       <div class="frow2">
         <div class="field"><label>Дата предложения</label><input id="kpDate" type="date" value="${dateInput(now)}" onchange="kpSyncValid()"></div>
         <div class="field"><label>Действует до</label><input id="kpValid" type="date" value="${dateInput(now+(o.validDays||14)*864e5)}"></div>
@@ -3738,6 +3855,11 @@ function openKpDialog(id){
     </div>`;
   document.getElementById('modalScrim').classList.add('open');
 }
+function kpSubHTML(d,vi){
+  if(!d) return '';
+  const vs=dealVariants(d), us=vs[vi]||vs[0], rate=dealRateFor(d,us);
+  return `<b>${esc(d.tenant)}</b> · ${vs.length>1?'вариант V'+(vs.indexOf(us)+1)+' · ':''}помещения ${esc(us.map(planId).join(', '))} · ${fmtDot(unitsTotals(us).area)} м² · ставка $${rate||'—'}/м²·мес<br>Арендатор, помещения и ставка берутся из сделки — изменить их можно в карточке сделки.`;
+}
 function kpSyncValid(){ const a=document.getElementById('kpDate'), b=document.getElementById('kpValid'); if(a&&b&&a.value) b.value=dateInput(fromDateInput(a.value)+KP_DEFAULTS.validDays*864e5); }
 async function buildKp(id){
   const d=DB.deals.find(x=>x.id===id); if(!d) return;
@@ -3748,25 +3870,26 @@ async function buildKp(id){
   const offer={agent:g('kpAgent').trim(),opex:+g('kpOpex')||0,capexRate:+g('kpCapex')||0,capexText:g('kpCapexText').trim(),
     lease:g('kpLease').trim(),deposit:g('kpDeposit').trim(),advance:g('kpAdvance').trim(),vacation:g('kpVacation').trim(),
     validDays:Math.max(1,Math.round((valid-date)/864e5))};
+  const kv=document.getElementById('kpVar'), vs=dealVariants(d), vi=kv?Math.min(Math.max(+kv.value||0,0),vs.length-1):0, us=vs[vi];   // помещения выбранного варианта
   docBusy('Рисую план этажа');
   try{
     await docFontReady();
-    const now=Date.now(), rate=dealRate(d), area=d.area;
+    const now=Date.now(), rate=dealRateFor(d,us), area=unitsTotals(us).area;
     // условия запоминаются в сделке, в истории — отметка
     d.offer=offer; (d.fu=d.fu||{}).offer=now; d.updated=now;
-    (d.acts=d.acts||[]).unshift({type:'note',t:'Сформировано коммерческое предложение: '+d.units.map(planId).join(', ')+' · $'+rate+'/м²',ts:now});
+    (d.acts=d.acts||[]).unshift({type:'note',t:'Сформировано коммерческое предложение'+(vs.length>1?' (вариант V'+(vi+1)+')':'')+': '+us.map(planId).join(', ')+' · $'+rate+'/м²',ts:now});
     await save();
-    const floors=dealFloors(d), plans=[];
+    const floors=[...new Set(us.map(unitFloorOf).filter(n=>n>=1))].sort((a,b)=>a-b), plans=[];
     for(const fn of floors){
       const fd=planFloorData(fn); if(!fd) continue;
       const img=await loadImg(fd.png); if(!img) continue;
       const s=Math.min(1,1300/fd.w), cv=document.createElement('canvas'); cv.width=Math.round(fd.w*s); cv.height=Math.round(fd.h*s);
       const cx=cv.getContext('2d'); cx.fillStyle='#fff'; cx.fillRect(0,0,cv.width,cv.height);
-      drawDocFloor(cx,fd,img,0,0,s,{names:'none',highlight:new Set(d.units.filter(u=>unitFloorOf(u)===fn).map(planId))});
+      drawDocFloor(cx,fd,img,0,0,s,{names:'none',highlight:new Set(us.filter(u=>unitFloorOf(u)===fn).map(planId))});
       plans.push({fn,src:cv.toDataURL('image/jpeg',0.9)});
     }
-    const kinds=[...new Set(d.units.map(unitKind))];
-    const premise=floors.map(fn=>fn+'<sup>'+ordSuf(fn)+'</sup> Floor &nbsp;'+esc(d.units.filter(u=>unitFloorOf(u)===fn).map(planId).join(', '))).join('; ')+' '+esc(kinds.join(' / '));
+    const kinds=[...new Set(us.map(unitKind))];
+    const premise=floors.map(fn=>fn+'<sup>'+ordSuf(fn)+'</sup> Floor &nbsp;'+esc(us.filter(u=>unitFloorOf(u)===fn).map(planId).join(', '))).join('; ')+' '+esc(kinds.join(' / '));
     const m2='m<sup>2</sup>/per month', capTotal=Math.round(offer.capexRate*area);
     const tr=(a,b)=>`<tr><td>${a}</td><td>${b}</td></tr>`;
     const head=`<img class="lg" src="${DOC_LOGO}">`;
@@ -3800,7 +3923,7 @@ async function buildKp(id){
         <div class="pn">${i+2}</div></div>`));
     closeModal();
     const dd=new Date(date), p2=n=>String(n).padStart(2,'0');
-    const fname=dd.getFullYear()+p2(dd.getMonth()+1)+p2(dd.getDate())+'_'+String(d.tenant).replace(/[^A-Za-z0-9А-Яа-яЁё]+/g,'_').replace(/^_|_$/g,'')+'_'+floors.join('_')+'_floor_'+d.units.map(planId).join('_').replace(/\./g,'_')+'_'+kinds.join('_')+'_Commercial';
+    const fname=dd.getFullYear()+p2(dd.getMonth()+1)+p2(dd.getDate())+'_'+String(d.tenant).replace(/[^A-Za-z0-9А-Яа-яЁё]+/g,'_').replace(/^_|_$/g,'')+'_'+floors.join('_')+'_floor_'+us.map(planId).join('_').replace(/\./g,'_')+'_'+kinds.join('_')+'_Commercial';
     await docPrint(pages.join(''),'size:A4 portrait;margin:0',fname);
     const cur=document.querySelector('.nav button.active'); if(cur) render(cur.dataset.v);
   }catch(e){ closeModal(); alert('Не удалось сформировать предложение: '+e.message); }
@@ -3855,7 +3978,7 @@ function drawKpList(){
   if(q) rows=rows.filter(d=>(d.tenant+' '+d.units.map(planId).join(' ')+' '+d.units.join(' ')).toLowerCase().includes(q));
   rows.sort((a,b)=>(b.updated||0)-(a.updated||0));
   const total=rows.length; rows=rows.slice(0,30);
-  host.innerHTML=rows.map(d=>`<div class="dl-row" onclick="kpListShow(false);openKpDialog('${d.id}')" title="Подготовить предложение"><span class="nm">${esc(d.tenant)}</span><span class="ex">${esc(d.units.map(planId).join(', '))} · ${money(d.area)} м² · $${dealRate(d)||'—'}${d.offer?' · КП уже готовили':''}</span></div>`).join('')
+  host.innerHTML=rows.map(d=>`<div class="dl-row" onclick="kpListShow(false);openKpDialog('${d.id}')" title="Подготовить предложение"><span class="nm">${esc(d.tenant)}</span><span class="ex">${esc(dealUnitsText(d,planId))} · ${money(d.area)} м² · $${dealRate(d)||'—'}${d.offer?' · КП уже готовили':''}</span></div>`).join('')
     +(total>rows.length?`<div class="muted" style="padding-top:8px">Показаны ${rows.length} из ${total} — уточните поиск.</div>`:'')
     ||(q?'<div class="muted">Ничего не найдено. Измените запрос.</div>'
         :'<div class="muted">Нет сделок с отмеченными помещениями. Отметьте помещения в карточке сделки.</div>');
